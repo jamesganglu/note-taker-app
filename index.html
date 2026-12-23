@@ -1,0 +1,243 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; img-src file: https: data:">
+<title>Notes</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; display: flex; height: 100vh; font: 14px "Segoe UI", sans-serif; color: #1d2530; }
+  aside { width: 260px; background: #eef1f4; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+  main { flex: 1; display: flex; flex-direction: column; padding: 20px 30px 8px; min-width: 0; }
+  button { border: 0; background: none; color: #2b59c3; font: inherit; cursor: pointer; }
+  input, textarea { border: 0; font: inherit; color: inherit; }
+  #search { padding: 6px 8px; }
+  ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
+  li small { display: block; opacity: .7; }
+  li button { width: 100%; text-align: left; color: #1d2530; padding: 7px 8px; overflow-wrap: anywhere; }
+  li button.on { background: #2b59c3; color: #fff; }
+  #title { font-size: 24px; font-weight: 600; margin-bottom: 12px; }
+  textarea { flex: 1; resize: none; font: 16px/1.6 Consolas, monospace; }
+  textarea:focus { outline: none; }
+  #status { color: #6b7683; font-size: 12px; padding-top: 6px; }
+  #tagbar { display: flex; flex-wrap: wrap; gap: 4px; }
+  #tagbar button { background: #fff; border-radius: 10px; padding: 1px 9px; }
+  #tagbar button.on { background: #2b59c3; color: #fff; }
+  .row { display: flex; gap: 8px; margin-bottom: 10px; }
+  #tags { flex: 1; }
+  #preview { flex: 1; overflow: auto; line-height: 1.6; overflow-wrap: anywhere; }
+  #preview img { max-width: 100%; }
+  #preview pre, #preview code { background: #eef1f4; font-family: Consolas, monospace; }
+  #preview pre { padding: 10px; overflow: auto; }
+  #preview td, #preview th { border: 1px solid #ccd3da; padding: 4px 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<aside>
+  <div><button id="new">New</button><button id="del">Delete</button></div>
+  <input id="search" placeholder="Search note content">
+  <div id="tagbar"></div>
+  <ul id="list"></ul>
+</aside>
+<main>
+  <input id="title" aria-label="Note title" disabled>
+  <div class="row"><input id="tags" placeholder="Tags, separated by commas" disabled><button id="image">Insert image</button><button id="mode">Edit</button></div>
+  <div id="preview"></div>
+  <textarea id="body" aria-label="Note text" hidden></textarea>
+  <div id="status"></div>
+</main>
+<script src="node_modules/marked/lib/marked.umd.js"></script>
+<script src="node_modules/dompurify/dist/purify.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const api = window.notes;
+let all = [], cur = null, filter = '', editing = false, loaded = false;
+let base = '', dirty = false, timer, chain = Promise.resolve(true);
+const fail = err => { $('status').textContent = 'Something went wrong: ' + err.message; return false; };
+
+function render() {
+  $('title').value = cur ? cur.title : '';
+  $('tags').value = cur ? cur.tags.join(', ') : '';
+  $('body').value = cur ? cur.body : '';
+  $('title').disabled = $('tags').disabled = $('image').disabled = !cur;
+  view();
+  list();
+}
+
+function view() {
+  $('body').hidden = !(cur && editing);
+  $('preview').hidden = !!(cur && editing);
+  $('mode').textContent = editing ? 'View' : 'Edit';
+  if (editing) return;
+  const page = DOMPurify.sanitize(marked.parse(cur ? cur.body : ''), { FORBID_TAGS: ['style', 'form'], RETURN_DOM_FRAGMENT: true });
+  for (const img of page.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '';
+    if (src.startsWith('images/')) img.setAttribute('src', base + src);
+  }
+  $('preview').replaceChildren(page);
+}
+
+function button(text, on, click) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.className = on ? 'on' : '';
+  b.onclick = click;
+  return b;
+}
+
+function list() {
+  const tags = [...new Set(all.flatMap(n => n.tags))].sort();
+  if (!tags.includes(filter)) filter = '';
+  $('tagbar').replaceChildren(...tags.map(t =>
+    button('#' + t, t === filter, () => { filter = t === filter ? '' : t; list(); })));
+  const q = $('search').value.toLowerCase();
+  $('list').replaceChildren(...all
+    .filter(n => (!filter || n.tags.includes(filter)) && n.body.toLowerCase().includes(q))
+    .map(n => {
+      const li = document.createElement('li');
+      const b = button(n.title || 'Untitled', n === cur, () => { cur = n; editing = false; render(); });
+      if (q) {
+        const at = n.body.toLowerCase().indexOf(q);
+        const small = document.createElement('small');
+        small.textContent = '…' + n.body.slice(Math.max(0, at - 20), at + q.length + 30).replace(/\n/g, ' ') + '…';
+        b.append(small);
+      }
+      li.append(b);
+      return li;
+    }));
+}
+
+// Saves run one after another, each writing the latest notes
+function save() {
+  clearTimeout(timer);
+  chain = chain.then(async () => {
+    if (!dirty) return true;
+    dirty = false;
+    try {
+      const backup = await api.save(all);
+      $('status').textContent = backup ? 'File changed elsewhere. Its old version was saved to ' + backup : 'Saved';
+      return true;
+    } catch (err) {
+      dirty = true;
+      return fail(err);
+    }
+  });
+  return chain;
+}
+
+function changed() {
+  dirty = true;
+  $('status').textContent = 'Editing…';
+  clearTimeout(timer);
+  timer = setTimeout(save, 800);
+}
+
+async function load() {
+  loaded = false;
+  all = []; cur = null; editing = false;
+  render();
+  try {
+    const data = await api.load();
+    all = data.notes;
+    base = data.base;
+    cur = all[0] || null;
+    loaded = true;
+    render();
+    $('status').textContent = data.file;
+  } catch (err) { fail(err); }
+}
+
+function toggle() {
+  if (!cur) return;
+  editing = !editing;
+  view();
+  if (editing) $('body').focus();
+}
+
+function newNote() {
+  if (!loaded) return;
+  cur = { title: 'Untitled', tags: filter ? [filter] : [], body: '' };
+  all.unshift(cur);
+  $('search').value = '';
+  editing = true;
+  changed();
+  render();
+  $('title').select();
+}
+
+$('new').onclick = newNote;
+$('mode').onclick = toggle;
+$('preview').ondblclick = toggle;
+$('del').onclick = async () => {
+  const note = cur;
+  try {
+    if (!note || !await api.remove(note)) return;
+  } catch (err) { return fail(err); }
+  all = all.filter(n => n !== note);
+  cur = all[0] || null;
+  editing = false;
+  dirty = true;
+  render();
+  save();
+};
+function insert(note, links) {
+  if (!links.length || !all.includes(note)) return;
+  const text = links.join('\n');
+  if (note === cur && editing) {
+    $('body').setRangeText(text, $('body').selectionStart, $('body').selectionEnd, 'end');
+    note.body = $('body').value;
+  } else {
+    note.body += (note.body ? '\n' : '') + text;
+    if (note === cur) { $('body').value = note.body; view(); }
+  }
+  changed();
+}
+
+// Pasted or dropped image files
+async function addFiles(e, files) {
+  const images = [...files].filter(f => f.type.startsWith('image/'));
+  if (!images.length) return;
+  e.preventDefault();
+  const note = cur;
+  try {
+    const links = [];
+    for (const f of images) {
+      links.push(await api.addImage(new Uint8Array(await f.arrayBuffer()), f.type.split('/')[1]));
+    }
+    insert(note, links);
+  } catch (err) { fail(err); }
+}
+$('image').onclick = async () => {
+  const note = cur;
+  try { insert(note, await api.pickImages()); } catch (err) { fail(err); }
+};
+$('body').onpaste = e => addFiles(e, e.clipboardData.files);
+$('body').ondrop = e => addFiles(e, e.dataTransfer.files);
+$('search').oninput = list;
+$('title').oninput = () => { cur.title = $('title').value; changed(); list(); };
+$('body').oninput = () => { cur.body = $('body').value; changed(); };
+$('tags').onchange = async () => {
+  const note = cur, tags = await api.tags($('tags').value);
+  note.tags = tags;
+  if (note === cur) $('tags').value = tags.join(', ');
+  changed();
+  list();
+};
+document.onkeydown = e => {
+  const actions = { n: newNote, e: toggle, s: save, f: () => $('search').focus() };
+  const action = e.ctrlKey && actions[e.key.toLowerCase()];
+  if (action) { e.preventDefault(); action(); }
+};
+api.onClosing(async () => {
+  if (cur && !$('tags').disabled) {
+    const tags = await api.tags($('tags').value);
+    if (tags.join() !== cur.tags.join()) { cur.tags = tags; dirty = true; }
+  }
+  if (await save() || await api.ask("Your changes couldn't be saved. Close anyway?")) api.quit();
+});
+
+load();
+</script>
+</body>
+</html>

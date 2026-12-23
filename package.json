@@ -1,0 +1,33 @@
+{
+  "name": "md-notes",
+  "version": "3.0.0",
+  "description": "Markdown note-taking app",
+  "author": "Me",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "45.6.2",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "local.mdnotes",
+    "productName": "Notes",
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "notes-file.js",
+      "node_modules/**/*"
+    ]
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "marked": "18.4.1",
+    "dompurify": "3.5.1"
+  }
+}
